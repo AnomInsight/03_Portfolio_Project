@@ -43,7 +43,7 @@ mechanism a neighbouring "pizza template plus generic chat widget" cannot truthf
   backend is version-specific. Version B's own design record is `frontend/v2/DESIGN.md`.
 - Menu, ingredients and shop details are loaded at runtime from `GET /menu-data` and
   `GET /shop-info`; the page must degrade to a readable error when the backend is not running.
-- Chat posts to `POST /chat` with an `x-api-key` header fetched from `GET /client-key`. The session
+- Chat posts to `POST /chat` (public; Version B sends no key, the original still sends an unused one). The session
   id is persisted in `localStorage` so a conversation survives a reload.
 - `POST /order` increments per-pizza counters in `data/order_counts.json`; those counts feed the
   assistant's popularity answers. It is fire-and-forget — it must never block placing an order.

@@ -52,7 +52,10 @@ const Chat = (() => {
   function showError(message) {
     const el = document.createElement('div');
     el.className = 'chat-error-wrap';
-    el.innerHTML = `<p class="chat-error">${message}</p>`;
+    const text = document.createElement('p');
+    text.className = 'chat-error';
+    text.textContent = message;
+    el.appendChild(text);
     messagesEl.appendChild(el);
     scrollToBottom();
   }

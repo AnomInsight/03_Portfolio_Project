@@ -1,7 +1,7 @@
 // The assistant.
 //
-// The API contract is the original's, unchanged: POST /chat with the x-api-key
-// header, the session id returned by the server persisted in localStorage so a
+// The API contract is the original's: POST /chat (public, no key), the session
+// id returned by the server persisted in localStorage so a
 // conversation survives a reload. The storage keys are namespaced to v2 so the
 // two versions can be compared side by side without sharing a conversation.
 const Chat = (() => {
@@ -166,7 +166,6 @@ const Chat = (() => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-api-key': CONFIG.API_KEY,
         },
         body: JSON.stringify({ message: text, session_id: sessionId }),
         signal: controller.signal,
@@ -217,6 +216,12 @@ const Chat = (() => {
     });
     el.intro.hidden = false;
     el.clear.hidden = true;
+    // Delete the conversation on the server too, not just forget its id here.
+    // Fire-and-forget: the screen is already clear, and the server deletes idle
+    // conversations after 24 hours anyway if this request is lost.
+    if (sessionId) {
+      fetch(`${CONFIG.API_BASE}/history/${encodeURIComponent(sessionId)}`, { method: 'DELETE' }).catch(() => {});
+    }
     sessionId = null;
     localStorage.removeItem(SESSION_KEY);
     Motion.announce('Conversation cleared.');

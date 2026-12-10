@@ -171,7 +171,7 @@ const App = (() => {
       .then(() =>
         fetch(`${CONFIG.API_BASE}/order`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-api-key': CONFIG.API_KEY },
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
         }),
       )
