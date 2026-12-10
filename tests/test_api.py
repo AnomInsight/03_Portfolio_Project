@@ -1,30 +1,10 @@
-import os
-
-# Set env vars before importing the API module (it reads keys at import time).
-# os.environ.setdefault("BACKEND_API_KEY", "test-backend-key")
-# os.environ.setdefault("GROQ_API_KEY", "test-groq-key")
-# os.environ.setdefault("RATE_LIMIT_COUNT", "20")
-# os.environ.setdefault("RATE_LIMIT_WINDOW_SEC", "60")
-
-os.environ["BACKEND_API_KEY"] = "test-backend-key"
-os.environ["GROQ_API_KEY"] = "test-groq-key"
-os.environ["RATE_LIMIT_COUNT"] = "20"
-os.environ["RATE_LIMIT_WINDOW_SEC"] = "60"
-
+# Settings and per-test state reset live in conftest.py.
 from fastapi.testclient import TestClient
-import sys
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src import api as api
 
 
 client = TestClient(api.app)
-
-
-def setup_function():
-    api.histories.clear()
-    api.request_log.clear()
 
 
 def test_health_is_public():
@@ -33,10 +13,12 @@ def test_health_is_public():
     assert r.json() == {"status": "ok"}
 
 
-def test_chat_requires_api_key():
-    r = client.post("/chat", json={"message": "hi"})
-    assert r.status_code == 401
-    assert r.json()["detail"] == "Invalid API key"
+def test_chat_is_public_and_ignores_the_legacy_key(monkeypatch):
+    """The API is deliberately public; the original frontend still sends x-api-key."""
+    monkeypatch.setattr(api, "generate_llm_reply", lambda session_id, user_text: "mocked reply")
+    assert client.post("/chat", json={"message": "hi"}).status_code == 200
+    assert client.post("/chat", json={"message": "hi"}, headers={"x-api-key": "anything"}).status_code == 200
+    assert client.get("/client-key").json() == {"api_key": ""}
 
 
 def test_chat_with_valid_api_key_no_history(monkeypatch):

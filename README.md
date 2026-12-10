@@ -127,7 +127,7 @@ frontend/
 	images/          # 7 pizza photos + hero_section.png, interior.png (source PNGs)
 		webp/          # Generated responsive WebP variants, used by Version B
 	js/
-		config.js      # Frontend API base URL; fetches the API key from /client-key at load time
+		config.js      # Frontend API base URL; still fetches the unused, empty /client-key value
 		data.js        # Pizza card themes/emoji + image lookup
 		menu.js        # Fetches /menu-data, renders the pizza grid + customize modal (popup)
 		cart.js        # Cart state and order handoff to chat
@@ -166,9 +166,10 @@ tests/
 - Configurable business data through `data/menu-data.json`.
 - Order popularity tracking through `data/order_counts.json`, surfaced both in the assistant's
   recommendations and (in Version B) as a menu badge.
-- API key protection for non-public endpoints.
-- Basic IP-based rate limiting.
-- CORS configuration via environment variable.
+- Deliberately public API with bounded cost: per-IP limits for chat and for simulated orders,
+  hourly and daily provider budgets (calls and tokens), and bounded input, history and memory.
+- Conversations deleted 24 hours after the last message, or at once from Version B's Clear button.
+- CORS restricted to configured origins, without credentials.
 
 ---
 
@@ -183,21 +184,18 @@ tests/
   Deliberately returns the ranking and never the counts: the assistant is instructed never to
   state real order numbers, so the endpoint holds the same line. Pizzas with no orders are
   omitted, so an empty list means "no data yet".
-- `GET /client-key` - returns the frontend's `x-api-key` value (not a security boundary, see §13)
-
-### Protected (requires `x-api-key`)
-
-- `POST /chat`
-	- Input: `message`, optional `session_id`
+- `GET /client-key` - compatibility only: returns an empty value for the frozen original frontend,
+  which still sends it as `x-api-key`. Nothing checks it (see §13).
+- `POST /chat` - rate-limited per IP and by the application-wide budgets
+	- Input: `message` (1-2,000 characters), optional `session_id` (only a live, server-issued id
+	  continues a conversation; any other id starts a new one)
 	- Query param: `include_history` (default false)
 	- Output: `session_id`, assistant `message`, optional `history`
-
-- `GET /history/{session_id}`
-	- Returns chat history for a session
-
-- `POST /order`
-	- Input: list of pizzas and quantities
-	- Updates and returns order counters
+- `GET /history/{session_id}` - chat history for a live session (empty otherwise)
+- `DELETE /history/{session_id}` - deletes the conversation; always `204`
+- `POST /order` - **simulated**: only increments the popularity counters. Nothing is placed, charged
+  or sent to a kitchen. 1-20 lines, 1-10 per line, at most 20 pizzas, menu names only, 5 requests per
+  IP per hour. Returns `{"recorded": true, "simulated": true, ...}`, never the counts.
 
 ---
 
@@ -215,13 +213,10 @@ You can set environment variables:
 
 ```powershell
 $env:GROQ_API_KEY="your_groq_key"
-$env:BACKEND_API_KEY="your_backend_key"
 ```
 
-Or use root-level key files:
-
-- `groq_api_key.txt` — not committed; copy `groq_api_key.example.txt` to `groq_api_key.txt` and fill in your real Groq key
-- `backend_api_key.txt` — a demo placeholder value is committed for convenience (see §13); replace it with your own for anything beyond local testing
+Or copy `groq_api_key.example.txt` to `groq_api_key.txt` (not committed) and put your Groq key in it.
+It is the only secret; there is no backend key.
 
 ### 3) Start backend + frontend (single process)
 
@@ -251,8 +246,8 @@ This section is the reusable part when implementing for a customer.
 ### Backend-side configuration
 
 - Set `GROQ_API_KEY`
-- Set `BACKEND_API_KEY`
-- Set `ALLOWED_ORIGINS` to the client domain(s)
+- Set `ALLOWED_ORIGINS` only if a frontend is served from another origin (comma-separated; `null`
+  and `*` are ignored)
 - Optionally tune:
 	- `RATE_LIMIT_COUNT` (default 20) and `RATE_LIMIT_WINDOW_SEC` (default 60)
 	- `MAX_COMPLETION_TOKENS` (default 1200) - the completion budget per reply. `openai/gpt-oss-20b`
@@ -263,6 +258,20 @@ This section is the reusable part when implementing for a customer.
 	  narrow it cut peak completion tokens from 318 to 181 with no loss of answer quality.
 	- `EMPTY_REPLY_ATTEMPTS` (default 2) - total attempts per user message before giving up and
 	  returning `503`.
+	- `MAX_MESSAGE_CHARS` (default 2000; a full handed-over cart stays well under it) - longer chat messages get `422` before any provider call.
+	- `MAX_HISTORY_MESSAGES` (default 20) - messages kept per session.
+	- `MAX_CONTEXT_CHARS` (default 6000) - most history characters sent to the model per call.
+	- `MAX_SESSIONS` (default 1000) - conversations kept in memory; the least recently used goes first.
+	- `SESSION_TTL_HOURS` (default 24) - idle conversations are deleted after this.
+	- `GLOBAL_LLM_CALLS_PER_HOUR` (default 300), `DAILY_LLM_CALLS` (default 1000) and
+	  `DAILY_TOKEN_BUDGET` (default 400000, prompt + completion, UTC day) - application-wide provider
+	  ceilings for all visitors together; every attempt counts, retries included. Beyond them `/chat`
+	  answers `503`.
+	- `ORDER_RATE_LIMIT_COUNT` (default 5) and `ORDER_RATE_LIMIT_WINDOW_SEC` (default 3600).
+- Tests: `uv run pytest -q` runs everything deterministic (mocked model, fake clock, no network):
+  `tests/test_api.py`, `tests/test_security.py` (the audit's attack suite), `tests/test_hardening.py`
+  (regression tests for each fix, incl. concurrency, expiry and deletion). `tests/redteam_live.py`
+  and `tests/eval_live.py` call the real model and spend provider quota, so they only run by hand.
 
 ### Business data customization
 
@@ -304,19 +313,27 @@ This makes responses more reliable for commerce scenarios where incorrect produc
 
 ## 13. Security Notes
 
-**This project is intentionally not secured to production standards.** The focus of this case study is the chatbot integration itself (prompt design, menu-grounding, session handling), not credential security — the auth setup below is a minimal stand-in on purpose, not a recommendation.
+**Trust boundary.** The API is deliberately public, like the chat on any restaurant website: there are no accounts and no secret between browser and server, so assume anyone can call every endpoint with any input. (An earlier version handed a shared `x-api-key` to every visitor; it protected nothing and is gone. `GET /client-key` only remains, empty, for the frozen original frontend.) The only secret is the Groq key, read from `GROQ_API_KEY` or the uncommitted `groq_api_key.txt`; it never reaches the browser or the model.
 
-`frontend/js/config.js` fetches the API key from `GET /client-key` at page load instead of hardcoding it. This does **not** make the key secret — it's still fully visible to any visitor via the browser's Network tab, exactly as if it were hardcoded. The only thing it actually buys: `backend_api_key.txt` becomes the single place the key lives. If that file (and the `BACKEND_API_KEY` env var) is absent, `/client-key` returns an empty key and every protected endpoint (`/chat`, `/order`) responds `500 Server API key is not configured` — there is no hardcoded fallback anywhere in the code that would let the app silently keep working without it.
+What protects the service instead, all enforced in `src/api.py`:
 
-For convenience, this repository commits a demo `backend_api_key.txt` (a harmless local placeholder, not a paid credential) and sample data files in `data/` so reviewers can run the project quickly without extra setup. `groq_api_key.txt` is the one exception — it's a real third-party credential, so it's git-ignored; use `groq_api_key.example.txt` as the template and supply your own key (see -> 10. How to Run Locally).
+- The model has no tools. Its text never triggers an action, and an output guard replaces any reply that claims an order was placed, confirmed or paid, or that gives a phone number or email other than the shop's.
+- Validation: message length, session-id format, order lines, quantities and menu names.
+- Cost: per-IP limits, plus hourly and daily provider budgets (calls and tokens) for all visitors together; every attempt counts, retries included. Bounded history sent per call.
+- Privacy: conversations live in memory only, are deleted 24 hours after the last message or on Clear (Version B), and a session id only works while it is live and server-issued.
+- Simulated orders: `POST /order` only feeds the popularity ranking. This website takes no orders and no payment.
 
-### How a real production project would do this instead
+**Deployment requirements** (the limits are in-memory, per process):
 
-- Never ship a static shared secret to the browser at all — the current `x-api-key` pattern is a placeholder, not something to imitate.
-- Use a backend-for-frontend: the browser never sees a privileged key; your own server attaches it when calling out to protected resources.
-- Issue short-lived, per-session tokens (e.g. an httpOnly signed cookie) when the page loads, scoped to that session and expiring quickly, instead of one long-lived key shared by every visitor.
-- Authenticate real users where it matters, and rate-limit/monitor by identity, not just by IP.
-- Never commit real secrets to git, even as "demo" files like the ones in this repo.
+- Run **one** uvicorn worker. Each worker has its own counters and sessions, so `--workers N` multiplies every limit by N and splits conversations between workers.
+- A restart clears all sessions and resets every limit and budget. Set a spending limit on the Groq account as the backstop (paid tier: console, Settings, Billing, Limits).
+- **Reverse proxy:** the per-IP limits use the address uvicorn reports. uvicorn trusts `X-Forwarded-For` only from the addresses in `FORWARDED_ALLOW_IPS` (default `127.0.0.1`). Behind a proxy on another host, set it to that proxy's address only, e.g. `uvicorn src.api:app --proxy-headers --forwarded-allow-ips=10.0.0.5`. Never use `*`: anyone could then forge their address and bypass the per-IP limits. Without the setting, every visitor shares the proxy's address and one limit.
+- Before real visitors: switch on Zero Data Retention in Groq, publish the privacy notice (`docs/privacy-notice.md`), and work through the checklist in `docs/security/`.
+
+### If the project grows
+
+- Accounts or real orders would need authentication, per-user limits and server-side order pricing; a shared browser key is never a substitute.
+- Several workers or hosts need the counters and sessions in a shared store (e.g. Redis); not worth it for one small process.
 
 ---
 
